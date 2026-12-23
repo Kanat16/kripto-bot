@@ -79,42 +79,74 @@ def telegram_send(message):
 
 def get_delist_symbols():
     """
-    Binance USD-M Futures resmi exchangeInfo verisindeki deliveryDate alanini
-    kontrol eder. Binance duyurusu yayinlandiktan sonra delist zamani bu alana
-    yazilir. API erisimi yoksa bot sinyal gondermez (fail-closed).
+    Binance'in resmi Delisting duyuru sayfasini okur ve yalnizca USD-M
+    Futures delist duyurularindaki sembolleri toplar.
+    Duyuru sayfasi veya ilgili makale okunamazsa bot sinyal gondermez.
     """
-    urls = [
-        "https://fapi.binance.com/fapi/v1/exchangeInfo",
-        "https://fapi1.binance.com/fapi/v1/exchangeInfo",
-    ]
-    last_error = None
-    now_ms = int(time.time() * 1000)
-    # Uzak teslim tarihi, normal perpetual sozlesmelerde sentinel deger olabilir.
-    far_future_ms = 4102444800000  # 2100-01-01
-    for url in urls:
-        try:
-            data = get_json(url, timeout=15, attempts=1)
-            rows = data.get("symbols", [])
-            blocked = set()
-            for row in rows:
-                symbol = str(row.get("symbol", "")).upper()
-                status = str(row.get("status", "")).upper()
-                delivery = int(row.get("deliveryDate") or far_future_ms)
-                if not symbol:
-                    continue
-                if status != "TRADING":
-                    blocked.add(symbol)
-                elif now_ms < delivery <= far_future_ms:
-                    # Delist/teslim tarihi aciklanmis sozlesme.
-                    blocked.add(symbol)
-            return blocked
-        except Exception as exc:
-            last_error = exc
-    raise RuntimeError(
-        "Binance resmi Futures exchangeInfo/delist verisi okunamadi. "
-        "Guvenlik icin sinyal durduruldu. "
-        f"Son hata: {last_error}"
+    from bs4 import BeautifulSoup
+    import re
+    from urllib.parse import urljoin
+
+    listing_url = "https://www.binance.com/en/support/announcement/list/0000000161"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; TARAMA16/2.1)",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+
+    response = session.get(listing_url, headers=headers, timeout=25)
+    response.raise_for_status()
+    html = response.text
+    soup = BeautifulSoup(html, "html.parser")
+    page_text = soup.get_text(" ", strip=True)
+
+    if "Delisting" not in page_text or "Binance" not in page_text:
+        raise RuntimeError("Binance resmi delist duyuru sayfasi dogrulanamadi.")
+
+    article_links = []
+    for a in soup.find_all("a", href=True):
+        title = a.get_text(" ", strip=True)
+        href = a["href"]
+        title_lower = title.lower()
+        is_futures_delist = (
+            "futures" in title_lower
+            and ("delist" in title_lower or "delisting" in title_lower)
+        )
+        if is_futures_delist and ("/support/announcement/detail/" in href):
+            full_url = urljoin("https://www.binance.com", href)
+            if full_url not in article_links:
+                article_links.append(full_url)
+
+    # Binance liste sayfasinda son duyurular listelenir. Yalnizca Futures
+    # delist baslikli makaleler acilir; Spot/Margin/Alpha duyurulari alinmaz.
+    blocked = set()
+    checked_articles = 0
+    symbol_pattern = re.compile(r"\b[A-Z0-9]{2,20}(?:USDT|USDC)\b")
+
+    for article_url in article_links[:15]:
+        article_response = session.get(
+            article_url, headers=headers, timeout=25
+        )
+        article_response.raise_for_status()
+        article_soup = BeautifulSoup(article_response.text, "html.parser")
+        article_text = article_soup.get_text(" ", strip=True)
+
+        # Makalenin gerçekten USD-M Futures sözleşmelerini anlattığını doğrula.
+        if "USDⓈ-M" not in article_text and "USDⓈ-M" not in article_response.text:
+            continue
+
+        symbols = symbol_pattern.findall(article_text.upper())
+        blocked.update(symbols)
+        checked_articles += 1
+        time.sleep(0.2)
+
+    # Sayfa okunmuş ve geçerli olsa bile listede henüz Futures delist duyurusu
+    # olmayabilir; bu durumda boş liste geçerlidir. Sayfa/HTTP hatası fail-closed.
+    print(
+        f"Binance resmi duyurulari: {len(article_links)} Futures delist "
+        f"makalesi bulundu, {checked_articles} makale incelendi, "
+        f"{len(blocked)} sozlesme sembolu ayiklandi."
     )
+    return blocked
 
 
 def get_symbols():
