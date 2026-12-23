@@ -1,0 +1,25 @@
+
+name: Futures Baglanti Testi
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Requests kur
+        run: pip install requests
+
+      - name: Futures API testini calistir
+        run: python test_futures.py
