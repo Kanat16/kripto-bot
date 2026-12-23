@@ -1,24 +1,64 @@
 
 import requests
 
-urls = [
-    "https://fapi.binance.com/fapi/v1/exchangeInfo",
-    "https://fapi1.binance.com/fapi/v1/exchangeInfo",
-    "https://fapi2.binance.com/fapi/v1/exchangeInfo",
-    "https://fapi3.binance.com/fapi/v1/exchangeInfo",
-    "https://fapi4.binance.com/fapi/v1/exchangeInfo",
-]
+BASE = "https://api.beyinfinance.com/tradingdata"
 
-for url in urls:
+def test_api(name, params):
+    print("\nTEST:", name)
+
     try:
-        response = requests.get(url, timeout=15)
-        print(url, "HTTP:", response.status_code)
+        response = requests.get(BASE, params=params, timeout=25)
+        print("HTTP:", response.status_code)
+        response.raise_for_status()
 
-        if response.status_code == 200:
-            data = response.json()
-            print("BAŞARILI! Futures coin sayısı:", len(data.get("symbols", [])))
-        else:
-            print(response.text[:200])
+        data = response.json()
+        print("YANIT:", str(data)[:1200])
 
-    except Exception as error:
-        print(url, "HATA:", error)
+        return data
+
+    except Exception as e:
+        print("HATA:", str(e))
+        return None
+
+
+# 1. Binance Futures coin listesi ve hacim
+ticker = test_api("FUTURES COIN LISTESI", {
+    "request_type": "market_ticker",
+    "market": "futures",
+    "page": 0,
+    "limit": 5
+})
+
+# 2. BTCUSDT Futures 1 saatlik mumlar
+hourly = test_api("BTC FUTURES 1H MUM", {
+    "request_type": "get_klines",
+    "symbol": "BTCUSDT",
+    "interval": "1h",
+    "limit": 3,
+    "market": "futures"
+})
+
+# 3. BTCUSDT Futures 4 saatlik mumlar
+four_hour = test_api("BTC FUTURES 4H MUM", {
+    "request_type": "get_klines",
+    "symbol": "BTCUSDT",
+    "interval": "4h",
+    "limit": 3,
+    "market": "futures"
+})
+
+print("\n========== SONUC ==========")
+
+if ticker:
+    items = ticker.get("items", [])
+    print("Coin sayisi:", len(items))
+    print("Piyasa:", items[0].get("market_type") if items else "Liste bos")
+    print("Cache bilgisi:", ticker.get("_cache", "Belirtilmemis"))
+
+if hourly:
+    print("1H mum sayisi:", len(hourly.get("klines", [])))
+    print("1H piyasa:", hourly.get("market"))
+
+if four_hour:
+    print("4H mum sayisi:", len(four_hour.get("klines", [])))
+    print("4H piyasa:", four_hour.get("market"))
