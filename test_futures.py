@@ -1,19 +1,18 @@
 
 import requests
 import time
-import json
 
 BASE = "https://api.beyinfinance.com/tradingdata"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "TARAMA16-Metadata-Test/1.0"})
+session.headers.update({"User-Agent": "TARAMA16-Filter-Test/1.0"})
 
 def get_data(params):
     response = session.get(BASE, params=params, timeout=30)
     response.raise_for_status()
     return response.json()
 
-print("TARAMA16 - FUTURES VARLIK TURU TESTI")
+print("TARAMA16 - 100 SEMBOL KRIPTO FILTRE TESTI")
 
 # Futures listesini al
 data = get_data({
@@ -25,28 +24,26 @@ data = get_data({
 
 items = data.get("items", [])
 
-print("\nTOPLAM SEMBOL:", len(items))
-print("\nLISTEDEKI ALANLAR:")
-
-if items:
-    print(json.dumps(items[0], indent=2, ensure_ascii=False))
-
-# Kripto ve kripto dışı olabileceğini düşündüğümüz örnekler
-test_symbols = [
-    "BTCUSDT",
-    "ETHUSDT",
-    "XRPUSDT",
-    "SOLUSDT",
-    "NVDAUSDT",
-    "AAPLUSDT",
-    "XAUUSDT",
-    "SPYUSDT"
+# Hacmi yüksek ilk 100 USDT Futures sembolü
+items = [
+    x for x in items
+    if x.get("symbol", "").endswith("USDT")
+    and x.get("market_type") == "futures"
 ]
 
-print("\n========== SEMBOL BILGI TESTI ==========")
+items.sort(
+    key=lambda x: float(x.get("quote_volume_24h") or 0),
+    reverse=True
+)
 
-for symbol in test_symbols:
-    print("\nSEMBOL:", symbol)
+items = items[:100]
+
+crypto = []
+non_crypto_or_unknown = []
+errors = []
+
+for i, item in enumerate(items, start=1):
+    symbol = item["symbol"]
 
     try:
         info = get_data({
@@ -54,11 +51,38 @@ for symbol in test_symbols:
             "symbol": symbol
         })
 
-        print(json.dumps(info, indent=2, ensure_ascii=False))
+        spot = info.get("spot")
+        futures = info.get("futures")
+
+        if spot is True and futures is True:
+            crypto.append(symbol)
+            print(f"{i}/100 {symbol} -> SPOT + FUTURES")
+        else:
+            non_crypto_or_unknown.append(symbol)
+            print(
+                f"{i}/100 {symbol} -> "
+                f"SPOT={spot}, FUTURES={futures}"
+            )
 
     except Exception as error:
-        print("HATA:", error)
+        errors.append((symbol, str(error)))
+        print(f"{i}/100 {symbol} -> HATA: {error}")
 
-    time.sleep(0.2)
+    time.sleep(0.15)
 
-print("\nMETADATA TESTI TAMAMLANDI")
+print("\n========== FILTRE SONUCU ==========")
+print("Toplam incelenen:", len(items))
+print("Spot + Futures:", len(crypto))
+print("Diğer veya belirsiz:", len(non_crypto_or_unknown))
+print("Hata:", len(errors))
+
+print("\nKRIPTO ADAYLARI:")
+print(", ".join(crypto))
+
+print("\nDIGER / BELIRSIZ:")
+print(", ".join(non_crypto_or_unknown))
+
+for symbol, error in errors:
+    print("HATA DETAYI:", symbol, error)
+
+print("\nTEST TAMAMLANDI")
