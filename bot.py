@@ -7,7 +7,6 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from urllib.parse import urljoin
 
 import numpy as np
 import pandas as pd
@@ -40,9 +39,10 @@ USDT USDC BUSD FDUSD TUSD USDP DAI USDE USDS XUSD RLUSD PAXG
 
 session = requests.Session()
 session.headers.update({
-    "User-Agent": "Mozilla/5.0 (compatible; TARAMA16/3.0)",
+    "User-Agent": "Mozilla/5.0 (compatible; TARAMA16/3.1)",
     "Accept": "application/json, text/plain, */*",
 })
+
 
 def request_json(url, params=None, headers=None, timeout=25, attempts=3):
     last_error = None
@@ -62,91 +62,125 @@ def request_json(url, params=None, headers=None, timeout=25, attempts=3):
                 time.sleep(min(2 ** attempt, 8))
     raise RuntimeError(f"HTTP/JSON istegi basarisiz: {last_error}")
 
+
 def beyin(request_type, **params):
     return request_json(API_BASE, {"request_type": request_type, **params})
 
+
 def telegram_send(message):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN veya TELEGRAM_CHAT_ID GitHub Secrets icinde eksik.")
+        raise RuntimeError(
+            "TELEGRAM_BOT_TOKEN veya TELEGRAM_CHAT_ID GitHub Secrets icinde eksik."
+        )
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     response = session.post(
         url,
-        json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "disable_web_page_preview": True},
+        json={
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": message,
+            "disable_web_page_preview": True,
+        },
         timeout=20,
     )
     response.raise_for_status()
     if not response.json().get("ok"):
         raise RuntimeError("Telegram mesaj gonderimini onaylamadi.")
 
-def _binance_cms_get(path, params):
+
+def _binance_cms_get(params):
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
+        ),
         "Accept": "application/json, text/plain, */*",
         "Referer": "https://www.binance.com/en/support/announcement",
         "clienttype": "web",
         "lang": "en",
     }
     errors = []
+    endpoints = (
+        "/bapi/composite/v1/public/cms/article/list/query",
+        "/bapi/apex/v1/public/apex/cms/article/list/query",
+    )
     for host in ("https://www.binance.com", "https://www.binance.info"):
-        for endpoint in (
-            "/bapi/composite/v1/public/cms/article/list/query",
-            "/bapi/apex/v1/public/apex/cms/article/list/query",
-        ):
+        for endpoint in endpoints:
             try:
-                data = request_json(host + endpoint, params=params, headers=headers, timeout=20, attempts=2)
-                return data.get("data") or {}
+                result = request_json(
+                    host + endpoint,
+                    params=params,
+                    headers=headers,
+                    timeout=20,
+                    attempts=2,
+                )
+                return result.get("data") or {}
             except Exception as exc:
                 errors.append(f"{host}{endpoint}: {exc}")
-    raise RuntimeError("Binance duyuru API adresleri okunamadi: " + " | ".join(errors[-2:]))
+    raise RuntimeError(
+        "Binance duyuru API adresleri okunamadi: " + " | ".join(errors[-2:])
+    )
+
 
 def get_delist_symbols():
-    """
-    Binance'in resmi CMS duyuru listesinden Delisting kategorisini (161) okur.
-    Sayfa/API dogrulanamazsa tarama durur; delist kontrolu atlanmaz.
-    """
-    data = _binance_cms_get(
-        "/bapi/composite/v1/public/cms/article/list/query",
-        {"type": 1, "catalogId": 161, "pageNo": 1, "pageSize": 50},
-    )
+    """Binance CMS duyuru listesinden USD-M Futures delist sembollerini arar."""
+    data = _binance_cms_get({
+        "type": 1,
+        "catalogId": 161,
+        "pageNo": 1,
+        "pageSize": 50,
+    })
     articles = list(data.get("articles") or [])
     if not articles:
         for catalog in data.get("catalogs") or []:
             if catalog.get("catalogId") in (None, 161):
                 articles.extend(catalog.get("articles") or [])
+
     if not articles:
-        raise RuntimeError("Binance Delisting kategorisi bos veya beklenen formatta degil.")
+        raise RuntimeError(
+            "Binance Delisting kategorisi bos veya beklenen formatta degil."
+        )
 
     blocked = set()
     checked = 0
-    # Sadece basligi vadeli islem delistini belirten makaleler acilir.
     for article in articles:
         title = str(article.get("title") or "").strip()
         code = str(article.get("code") or article.get("id") or "").strip()
         low = title.lower()
-        if not code or "futures" not in low or not ("delist" in low or "delisting" in low):
+        if not code or "futures" not in low or not (
+            "delist" in low or "delisting" in low
+        ):
             continue
+
         article_url = f"https://www.binance.com/en/support/announcement/{code}"
         try:
             response = session.get(article_url, timeout=20)
             response.raise_for_status()
             soup = BeautifulSoup(response.text, "html.parser")
-            text = soup.get_text(" ", strip=True)
-            # Binance duyuru metninde USDⓈ-M ifadesi bulunmali.
-            if "USDⓈ-M" not in text and "USDⓈ-M" not in response.text:
+            article_text = soup.get_text(" ", strip=True)
+            if "USDⓈ-M" not in article_text and "USDⓈ-M" not in response.text:
                 continue
             checked += 1
-            # Yalnizca USDT/USDC sozlesme adlarini yakala.
-            blocked.update(re.findall(r"\b[A-Z0-9]{2,20}(?:USDT|USDC)\b", text.upper()))
+            blocked.update(
+                re.findall(r"\b[A-Z0-9]{2,20}(?:USDT|USDC)\b", article_text.upper())
+            )
             time.sleep(0.15)
         except Exception as exc:
-            raise RuntimeError(f"Binance delist makalesi okunamadi ({code}): {exc}")
-    print(f"Binance resmi duyurulari: {len(articles)} kayit, {checked} USD-M Futures delist makalesi, {len(blocked)} sembol.")
+            raise RuntimeError(
+                f"Binance delist makalesi okunamadi ({code}): {exc}"
+            )
+
+    print(
+        f"Binance resmi duyurulari: {len(articles)} kayit, "
+        f"{checked} USD-M Futures delist makalesi, {len(blocked)} sembol."
+    )
     return blocked
+
 
 def get_symbols():
     data = beyin("market_ticker", market="futures", page=0, limit=1000)
     items = data.get("items", [])
     candidates = []
+
     for item in items:
         symbol = str(item.get("symbol", "")).upper()
         if not symbol.endswith("USDT"):
@@ -162,46 +196,88 @@ def get_symbols():
             volume = 0
         if volume > 0:
             candidates.append((symbol, volume))
+
     candidates.sort(key=lambda item: item[1], reverse=True)
     return candidates[:TOP_SYMBOLS]
 
-def candles(symbol, interval, limit=150):
-    data = beyin("get_klines", symbol=symbol, interval=interval, limit=limit, market="futures")
+
+def candles(symbol, interval, limit=150, min_candles=60):
+    """
+    Mumlari alir ve acik mumlari eler.
+    min_candles parametresi sayesinde gunluk Pivot icin 1 mum yeterlidir.
+    """
+    data = beyin(
+        "get_klines",
+        symbol=symbol,
+        interval=interval,
+        limit=limit,
+        market="futures",
+    )
     rows = data.get("klines", [])
     if not rows:
-        raise ValueError("Mum verisi bos")
+        raise ValueError(f"{interval} mum verisi bos")
+
     df = pd.DataFrame(rows)
-    required = ["open_time", "close_time", "open", "high", "low", "close", "volume"]
-    if any(column not in df.columns for column in required):
-        raise ValueError("Mum verisi beklenen alanlari icermiyor")
-    for column in ["open", "high", "low", "close", "volume", "close_time", "open_time"]:
+    required = [
+        "open_time", "close_time", "open", "high", "low", "close", "volume"
+    ]
+    missing = [column for column in required if column not in df.columns]
+    if missing:
+        raise ValueError(
+            f"{interval} mum verisinde eksik alanlar: {', '.join(missing)}"
+        )
+
+    for column in required:
         df[column] = pd.to_numeric(df[column], errors="coerce")
-    df = df.dropna(subset=required).sort_values("open_time").reset_index(drop=True)
+
+    df = (
+        df.dropna(subset=required)
+        .sort_values("open_time")
+        .reset_index(drop=True)
+    )
+
+    # API zaman damgasi saniye olarak donerse milisaniyeye cevir.
+    if not df.empty and df["close_time"].max() < 10_000_000_000:
+        df["close_time"] = df["close_time"] * 1000
+    if not df.empty and df["open_time"].max() < 10_000_000_000:
+        df["open_time"] = df["open_time"] * 1000
+
     now_ms = int(time.time() * 1000)
     df = df[df["close_time"] < now_ms].copy().reset_index(drop=True)
-    if len(df) < 60:
-        raise ValueError("Yeterli sayida kapanmis mum yok")
+
+    if len(df) < min_candles:
+        raise ValueError(
+            f"{interval}: yeterli kapanmis mum yok ({len(df)}/{min_candles})"
+        )
     return df
+
 
 def rsi(series, period=14):
     delta = series.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
+    gain = delta.clip(lower=0).ewm(
+        alpha=1 / period, adjust=False
+    ).mean()
+    loss = (-delta.clip(upper=0)).ewm(
+        alpha=1 / period, adjust=False
+    ).mean()
     rs = gain / loss.replace(0, np.nan)
     result = 100 - (100 / (1 + rs))
     result = result.mask((loss == 0) & (gain > 0), 100)
     result = result.mask((gain == 0) & (loss > 0), 0)
     return result
 
+
 def add_indicators(df):
     df = df.copy()
     df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
     df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
     df["rsi"] = rsi(df["close"])
+
     fast = df["close"].ewm(span=12, adjust=False).mean()
     slow = df["close"].ewm(span=26, adjust=False).mean()
     df["macd"] = fast - slow
     df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
+
     low_rsi = df["rsi"].rolling(14).min()
     high_rsi = df["rsi"].rolling(14).max()
     denom = (high_rsi - low_rsi).replace(0, np.nan)
@@ -209,8 +285,9 @@ def add_indicators(df):
     df["vol_avg"] = df["volume"].rolling(20).mean()
     return df.dropna().reset_index(drop=True)
 
+
 def get_funding(symbol):
-    """Funding yalnizca dogrulanmis market_quote alanindan okunur; hata skoru durdurmaz."""
+    """Funding yalnizca mesajda gosterilir; puanlamaya katilmaz."""
     try:
         quote = beyin("market_quote", symbol=symbol, market="futures")
         value = quote.get("funding_rate")
@@ -219,19 +296,30 @@ def get_funding(symbol):
         print(f"{symbol}: Funding bilgisi alinamadi: {exc}")
         return None
 
+
 def evaluate(symbol, volume24h, delisted):
     if symbol in delisted:
         return None
-    h1 = add_indicators(candles(symbol, "1h"))
-    h4 = add_indicators(candles(symbol, "4h"))
+
+    h1 = add_indicators(candles(symbol, "1h", min_candles=60))
+    h4 = add_indicators(candles(symbol, "4h", min_candles=60))
     a, prev = h1.iloc[-1], h1.iloc[-2]
     trend = h4.iloc[-1]
 
-    long_score = short_score = 0
-    long_reasons, short_reasons = [], []
+    long_score = 0
+    short_score = 0
+    long_reasons = []
+    short_reasons = []
 
-    long_trend = trend["ema20"] > trend["ema50"] and trend["close"] > trend["ema20"]
-    short_trend = trend["ema20"] < trend["ema50"] and trend["close"] < trend["ema20"]
+    long_trend = (
+        trend["ema20"] > trend["ema50"]
+        and trend["close"] > trend["ema20"]
+    )
+    short_trend = (
+        trend["ema20"] < trend["ema50"]
+        and trend["close"] < trend["ema20"]
+    )
+
     if long_trend:
         long_score += 2
         long_reasons.append("4H ana trend yukari")
@@ -270,28 +358,38 @@ def evaluate(symbol, volume24h, delisted):
     if a["vol_avg"] > 0 and a["volume"] >= a["vol_avg"] * VOLUME_MULTIPLIER:
         if a["close"] > a["open"]:
             long_score += 1
-            long_reasons.append(f"Hacim ortalamanin {VOLUME_MULTIPLIER:.2f} kati ve yesil mum")
+            long_reasons.append(
+                f"Hacim ortalamanin {VOLUME_MULTIPLIER:.2f} kati ve yesil mum"
+            )
         elif a["close"] < a["open"]:
             short_score += 1
-            short_reasons.append(f"Hacim ortalamanin {VOLUME_MULTIPLIER:.2f} kati ve kirmizi mum")
+            short_reasons.append(
+                f"Hacim ortalamanin {VOLUME_MULTIPLIER:.2f} kati ve kirmizi mum"
+            )
 
-    # candles() acik mumu eledigi icin son gunluk kayit son kapanmis gunluk mumdur.
-    daily = candles(symbol, "1d", limit=10)
-    if len(daily) >= 1:
-        previous_day = daily.iloc[-1]
-        pivot = (previous_day["high"] + previous_day["low"] + previous_day["close"]) / 3
-        if a["close"] > pivot:
-            long_score += 1
-            long_reasons.append("Fiyat gunluk Pivot ustunde")
-        elif a["close"] < pivot:
-            short_score += 1
-            short_reasons.append("Fiyat gunluk Pivot altinda")
+    # Gunluk Pivot icin tek kapanmis gunluk mum yeterlidir.
+    daily = candles(symbol, "1d", limit=10, min_candles=1)
+    previous_day = daily.iloc[-1]
+    pivot = (
+        previous_day["high"] + previous_day["low"] + previous_day["close"]
+    ) / 3
 
-    direction, score, reasons = None, 0, []
+    if a["close"] > pivot:
+        long_score += 1
+        long_reasons.append("Fiyat gunluk Pivot ustunde")
+    elif a["close"] < pivot:
+        short_score += 1
+        short_reasons.append("Fiyat gunluk Pivot altinda")
+
+    direction = None
+    score = 0
+    reasons = []
+
     if long_score >= MIN_SCORE and long_score > short_score:
         direction, score, reasons = "LONG", long_score, long_reasons
     elif short_score >= MIN_SCORE and short_score > long_score:
         direction, score, reasons = "SHORT", short_score, short_reasons
+
     if not direction:
         return None
 
@@ -306,20 +404,37 @@ def evaluate(symbol, volume24h, delisted):
         else:
             funding_text += " (notr)"
 
-    candle_time = datetime.fromtimestamp(int(a["close_time"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    candle_time = datetime.fromtimestamp(
+        int(a["close_time"]) / 1000,
+        tz=timezone.utc,
+    ).strftime("%Y-%m-%d %H:%M UTC")
+
     return {
-        "symbol": symbol, "direction": direction, "score": score,
-        "price": float(a["close"]), "rsi": float(a["rsi"]),
-        "volume24h": volume24h, "reasons": reasons,
-        "candle_time": candle_time, "funding": funding_text,
+        "symbol": symbol,
+        "direction": direction,
+        "score": score,
+        "price": float(a["close"]),
+        "rsi": float(a["rsi"]),
+        "volume24h": volume24h,
+        "reasons": reasons,
+        "candle_time": candle_time,
+        "funding": funding_text,
     }
 
+
 def format_alert(item):
-    title = "🟢 GÜÇLÜ LONG ADAYI" if item["direction"] == "LONG" else "🔴 GÜÇLÜ SHORT ADAYI"
+    title = (
+        "🟢 GÜÇLÜ LONG ADAYI"
+        if item["direction"] == "LONG"
+        else "🔴 GÜÇLÜ SHORT ADAYI"
+    )
     reasons = "\n".join(f"• {reason}" for reason in item["reasons"])
     return (
-        f"{title}\n\nCoin: {item['symbol']}\nSkor: {item['score']}\n"
-        f"Fiyat: {item['price']:.8g}\nRSI: {item['rsi']:.2f}\n"
+        f"{title}\n\n"
+        f"Coin: {item['symbol']}\n"
+        f"Skor: {item['score']}\n"
+        f"Fiyat: {item['price']:.8g}\n"
+        f"RSI: {item['rsi']:.2f}\n"
         f"Funding Rate: {item['funding']}\n"
         f"24s Hacim: {item['volume24h']:,.0f} USDT\n\n"
         f"Nedenler:\n{reasons}\n\n"
@@ -327,13 +442,13 @@ def format_alert(item):
         "Not: Bu bir islem emri degildir. Grafikte manuel teyit gerektirir."
     )
 
+
 def main():
     print("TARAMA16 - TEMIZ FUTURES TARAMASI BASLIYOR")
     print("Veri kaynagi: Beyin Finance public market-data gateway")
     print("Piyasa: Binance USD-M Futures | Sinyal: 1H | Ana trend: 4H")
     print("Mum: yalnizca kapanmis | CoinGecko: kullanilmiyor")
 
-    # Binance duyurulari dogrulanmadan sinyal gonderilmez.
     delisted = get_delist_symbols()
     print(f"Delist duyurularinda bulunan sozlesme: {len(delisted)}")
 
@@ -342,37 +457,66 @@ def main():
     if not symbols:
         raise RuntimeError("Filtre sonrasi taranacak sembol kalmadi.")
 
-    found, errors = [], []
+    found = []
+    errors = []
+
     for index, (symbol, volume) in enumerate(symbols, start=1):
         if symbol in delisted:
             print(f"{index}/{len(symbols)} {symbol} -> DELIST, ATLANDI")
             continue
+
         try:
             result = evaluate(symbol, volume, delisted)
             if result:
                 found.append(result)
-                print(f"{index}/{len(symbols)} {symbol} -> {result['direction']} SKOR {result['score']}")
+                print(
+                    f"{index}/{len(symbols)} {symbol} -> "
+                    f"{result['direction']} SKOR {result['score']}"
+                )
             else:
                 print(f"{index}/{len(symbols)} {symbol} -> sinyal yok")
         except Exception as exc:
             errors.append((symbol, str(exc)))
-            print(f"{index}/{len(symbols)} {symbol} -> veri hatasi, atlandi: {exc}")
+            print(
+                f"{index}/{len(symbols)} {symbol} -> "
+                f"veri hatasi, atlandi: {exc}"
+            )
         time.sleep(0.15)
 
-    longs = sorted((x for x in found if x["direction"] == "LONG"), key=lambda x: x["score"], reverse=True)[:MAX_ALERTS_PER_SIDE]
-    shorts = sorted((x for x in found if x["direction"] == "SHORT"), key=lambda x: x["score"], reverse=True)[:MAX_ALERTS_PER_SIDE]
+    longs = sorted(
+        (item for item in found if item["direction"] == "LONG"),
+        key=lambda item: item["score"],
+        reverse=True,
+    )[:MAX_ALERTS_PER_SIDE]
+    shorts = sorted(
+        (item for item in found if item["direction"] == "SHORT"),
+        key=lambda item: item["score"],
+        reverse=True,
+    )[:MAX_ALERTS_PER_SIDE]
 
-    print(f"LONG: {len(longs)} | SHORT: {len(shorts)} | Sembol hatasi: {len(errors)}")
+    print(
+        f"LONG: {len(longs)} | SHORT: {len(shorts)} | "
+        f"Sembol hatasi: {len(errors)}"
+    )
+
     for item in longs + shorts:
         telegram_send(format_alert(item))
         time.sleep(0.5)
 
     if not longs and not shorts:
-        telegram_send(
-            "TARAMA16 taramayi tamamladi.\n"
-            "Bu turda minimum puani gecen LONG/SHORT adayi bulunamadi."
-        )
+        if errors and len(errors) == len(symbols):
+            telegram_send(
+                "TARAMA16: Tarama tamamlanamadi.\n"
+                "Tum sembollerde veri hatasi olustu. GitHub Actions logunu kontrol et."
+            )
+        else:
+            telegram_send(
+                "TARAMA16 taramayi tamamladi.\n"
+                "Bu turda minimum puani gecen LONG/SHORT adayi bulunamadi."
+            )
+
     print("TARAMA16 TARAMA TAMAMLANDI")
+
 
 if __name__ == "__main__":
     main()
