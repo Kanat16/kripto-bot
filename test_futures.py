@@ -1,49 +1,50 @@
 
 import requests
+import time
 
 BASE = "https://api.beyinfinance.com/tradingdata"
 
-def test_api(name, params):
+def get_data(name, params):
     print("\nTEST:", name)
-
     try:
-        response = requests.get(BASE, params=params, timeout=25)
-        print("HTTP:", response.status_code)
-        response.raise_for_status()
-
-        data = response.json()
-        print("YANIT:", str(data)[:1200])
-
-        return data
-
+        r = requests.get(BASE, params=params, timeout=30)
+        print("HTTP:", r.status_code)
+        r.raise_for_status()
+        return r.json()
     except Exception as e:
-        print("HATA:", str(e))
+        print("HATA:", e)
         return None
 
-
-# 1. Binance Futures coin listesi ve hacim
-ticker = test_api("FUTURES COIN LISTESI", {
+# 1. Futures coin listesinin tamamı
+ticker = get_data("FUTURES COIN LISTESI", {
     "request_type": "market_ticker",
     "market": "futures",
     "page": 0,
-    "limit": 5
+    "limit": 1000
 })
 
-# 2. BTCUSDT Futures 1 saatlik mumlar
-hourly = test_api("BTC FUTURES 1H MUM", {
-    "request_type": "get_klines",
+# 2. BTC Futures fiyat ve funding
+quote = get_data("BTC FUTURES FUNDING", {
+    "request_type": "market_quote",
     "symbol": "BTCUSDT",
-    "interval": "1h",
-    "limit": 3,
     "market": "futures"
 })
 
-# 3. BTCUSDT Futures 4 saatlik mumlar
-four_hour = test_api("BTC FUTURES 4H MUM", {
+# 3. 200 adet 1H mum
+hourly = get_data("BTC 1H 200 MUM", {
+    "request_type": "get_klines",
+    "symbol": "BTCUSDT",
+    "interval": "1h",
+    "limit": 200,
+    "market": "futures"
+})
+
+# 4. 200 adet 4H mum
+four_hour = get_data("BTC 4H 200 MUM", {
     "request_type": "get_klines",
     "symbol": "BTCUSDT",
     "interval": "4h",
-    "limit": 3,
+    "limit": 200,
     "market": "futures"
 })
 
@@ -52,13 +53,22 @@ print("\n========== SONUC ==========")
 if ticker:
     items = ticker.get("items", [])
     print("Coin sayisi:", len(items))
-    print("Piyasa:", items[0].get("market_type") if items else "Liste bos")
-    print("Cache bilgisi:", ticker.get("_cache", "Belirtilmemis"))
+    print("Toplam:", ticker.get("total"))
+    print("Tum liste Futures mi:",
+          all(x.get("market_type") == "futures" for x in items))
 
-if hourly:
-    print("1H mum sayisi:", len(hourly.get("klines", [])))
-    print("1H piyasa:", hourly.get("market"))
+if quote:
+    print("BTC fiyat:", quote.get("last_price"))
+    print("Funding:", quote.get("funding_rate"))
 
-if four_hour:
-    print("4H mum sayisi:", len(four_hour.get("klines", [])))
-    print("4H piyasa:", four_hour.get("market"))
+now = int(time.time() * 1000)
+
+for name, result in [("1H", hourly), ("4H", four_hour)]:
+    if result:
+        candles = result.get("klines", [])
+        print(name, "mum sayisi:", len(candles))
+        if candles:
+            last = candles[-1]
+            print(name, "son mum kapanis zamani:", last.get("close_time"))
+            print(name, "son mum kapandi mi:",
+                  last.get("close_time", now) < now)
